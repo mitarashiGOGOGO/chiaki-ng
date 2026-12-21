@@ -122,6 +122,7 @@ jobs:
         uses: lukka/run-vcpkg@v11
         env:
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+          VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/triplets
         with:
           vcpkgGitCommitId: ${{ env.vcpkg_baseline }}
           runVcpkgInstall: true
