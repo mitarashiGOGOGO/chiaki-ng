@@ -111,6 +111,12 @@ jobs:
         run: |
           ./scripts/deploy-windows-msys2.sh chiaki-ng-Win build/gui/chiaki.exe "${{ github.workspace }}/build/third-party/cpp-steam-tools" /ucrt64 gui/src/qml
 
+      - name: Download RIFE model
+        run: |
+          mkdir -p chiaki-ng-Win/models/rife-v4.6
+          curl -fL -o chiaki-ng-Win/models/rife-v4.6/flownet.param https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7/models/rife-v4.6/flownet.param
+          curl -fL -o chiaki-ng-Win/models/rife-v4.6/flownet.bin https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7/models/rife-v4.6/flownet.bin
+          ls -l chiaki-ng-Win/models/rife-v4.6/
       - name: Package chiaki-ng
         run: |
           CHIAKI_VERSION_MAJOR="$(grep 'CHIAKI_VERSION_MAJOR' CMakeLists.txt | grep -Eo '[0-9]+')"
