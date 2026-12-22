@@ -61,6 +61,7 @@ jobs:
             qt6-declarative:p
             qt6-svg:p
             shaderc:p
+            glslang:p
             speexdsp:p
             spirv-cross:p
             vulkan:p
@@ -76,6 +77,13 @@ jobs:
           scripts/build-libplacebo-windows.sh
         env:
           LIBPLACEBO_VERSION: ${{ github.event.inputs.libplacebo_version }}
+      - name: Build ncnn
+        run: |
+          git clone --depth 1 --branch 20250916 --recurse-submodules --shallow-submodules https://github.com/Tencent/ncnn.git ncnn-src
+          cmake -S ncnn-src -B ncnn-build -G Ninja -DNCNN_VULKAN=ON -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_SHARED_LIB=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/ucrt64
+          cmake --build ncnn-build --parallel
+          cmake --install ncnn-build
+          ls -l /ucrt64/lib/libncnn.a /ucrt64/include/ncnn/net.h
 
       - name: Setup ffmpeg
         run: |
