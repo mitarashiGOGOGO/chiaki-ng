@@ -116,7 +116,10 @@ jobs:
           mkdir -p chiaki-ng-Win/models/rife-v4.6
           curl -fL -o chiaki-ng-Win/models/rife-v4.6/flownet.param https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7/models/rife-v4.6/flownet.param
           curl -fL -o chiaki-ng-Win/models/rife-v4.6/flownet.bin https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7/models/rife-v4.6/flownet.bin
-          ls -l chiaki-ng-Win/models/rife-v4.6/
+          mkdir -p chiaki-ng-Win/models/rife-v4.25-lite
+          curl -fL -o chiaki-ng-Win/models/rife-v4.25-lite/flownet.param https://raw.githubusercontent.com/TNTwise/rife-ncnn-vulkan/3b3b934a54478727667112cf159ab3e6975ed503/models/rife-v4.25-lite/flownet.param
+          curl -fL -o chiaki-ng-Win/models/rife-v4.25-lite/flownet.bin https://raw.githubusercontent.com/TNTwise/rife-ncnn-vulkan/3b3b934a54478727667112cf159ab3e6975ed503/models/rife-v4.25-lite/flownet.bin
+          ls -l chiaki-ng-Win/models/rife-v4.6/ chiaki-ng-Win/models/rife-v4.25-lite/
       - name: Package chiaki-ng
         run: |
           CHIAKI_VERSION_MAJOR="$(grep 'CHIAKI_VERSION_MAJOR' CMakeLists.txt | grep -Eo '[0-9]+')"
