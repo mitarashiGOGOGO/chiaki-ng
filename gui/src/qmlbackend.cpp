@@ -35,6 +35,192 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QTextStream>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <thread>
+#include <vector>
+#include <ncnn/gpu.h>
+#include <ncnn/layer.h>
+#include <ncnn/net.h>
+#include <ncnn/pipeline.h>
+namespace {
+class RifeWarp : public ncnn::Layer
+{
+public:
+    RifeWarp() { one_blob_only = false; support_vulkan = true; }
+    ~RifeWarp() override { delete pipeline; }
+    int create_pipeline(const ncnn::Option& opt) override
+    {
+        std::vector<unsigned int> spirv;
+        int ret = ncnn::compile_spirv_module(shader_src, opt, spirv);
+        if(ret != 0) return ret;
+        pipeline = new ncnn::Pipeline(vkdev);
+        pipeline->set_optimal_local_size_xyz(8, 8, 3);
+        return pipeline->create(spirv.data(), spirv.size() * 4, specializations);
+    }
+    int destroy_pipeline(const ncnn::Option&) override { delete pipeline; pipeline = nullptr; return 0; }
+    int forward(const std::vector<ncnn::Mat>& bottom_blobs, std::vector<ncnn::Mat>& top_blobs, const ncnn::Option& opt) const override
+    {
+        const ncnn::Mat& bottom = bottom_blobs[0];
+        const ncnn::Mat& flow = bottom_blobs[1];
+        int w = bottom.w; int h = bottom.h; int c = bottom.c;
+        ncnn::Mat& top = top_blobs[0];
+        top.create(w, h, c, bottom.elemsize, opt.blob_allocator);
+        if(top.empty()) return -100;
+        if(bottom.elemsize != 4 || flow.elemsize != 4) return -1;
+        const float* flow_x = static_cast<const float*>(flow.channel(0).data);
+        const float* flow_y = static_cast<const float*>(flow.channel(1).data);
+        for(int q = 0; q < c; q++)
+        {
+            const float* src = static_cast<const float*>(bottom.channel(q).data);
+            float* dst = static_cast<float*>(top.channel(q).data);
+            for(int y = 0; y < h; y++)
+            {
+                for(int x = 0; x < w; x++)
+                {
+                    float sx = x + flow_x[y * w + x];
+                    float sy = y + flow_y[y * w + x];
+                    int x0 = (int)std::floor(sx);
+                    int y0 = (int)std::floor(sy);
+                    float alpha = sx - x0;
+                    float beta = sy - y0;
+                    int x1 = x0 + 1; int y1 = y0 + 1;
+                    x0 = std::clamp(x0, 0, w - 1); x1 = std::clamp(x1, 0, w - 1);
+                    y0 = std::clamp(y0, 0, h - 1); y1 = std::clamp(y1, 0, h - 1);
+                    float v0 = src[y0 * w + x0] * (1.f - alpha) + src[y0 * w + x1] * alpha;
+                    float v1 = src[y1 * w + x0] * (1.f - alpha) + src[y1 * w + x1] * alpha;
+                    dst[y * w + x] = v0 * (1.f - beta) + v1 * beta;
+                }
+            }
+        }
+        return 0;
+    }
+    int forward(const std::vector<ncnn::VkMat>& bottom_blobs, std::vector<ncnn::VkMat>& top_blobs, ncnn::VkCompute& cmd, const ncnn::Option& opt) const override
+    {
+        const ncnn::VkMat& bottom = bottom_blobs[0];
+        const ncnn::VkMat& flow = bottom_blobs[1];
+        int w = bottom.w; int h = bottom.h; int c = bottom.c;
+        ncnn::VkMat& top = top_blobs[0];
+        top.create(w, h, c, bottom.elemsize, opt.blob_vkallocator);
+        if(top.empty()) return -100;
+        std::vector<ncnn::VkMat> bindings(3);
+        bindings[0] = bottom; bindings[1] = flow; bindings[2] = top;
+        std::vector<ncnn::vk_constant_type> constants(4);
+        constants[0].i = w; constants[1].i = h; constants[2].i = bottom.cstep; constants[3].i = flow.cstep;
+        cmd.record_pipeline(pipeline, bindings, constants, top);
+        return 0;
+    }
+private:
+    ncnn::Pipeline* pipeline = nullptr;
+    std::vector<ncnn::vk_specialization_type> specializations;
+    static const char* shader_src;
+};
+const char* RifeWarp::shader_src = R"GLSL(#version 450
+layout(binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
+layout(binding = 1) readonly buffer flow_blob { sfp flow_blob_data[]; };
+layout(binding = 2) writeonly buffer top_blob { sfp top_blob_data[]; };
+layout(push_constant) uniform parameter { int w; int h; int cstep; int flow_cstep; } p;
+void main()
+{
+    ivec3 pos = ivec3(gl_GlobalInvocationID);
+    if(pos.x >= p.w || pos.y >= p.h) return;
+    afp flow_x = buffer_ld1(flow_blob_data, pos.y * p.w + pos.x);
+    afp flow_y = buffer_ld1(flow_blob_data, p.flow_cstep + pos.y * p.w + pos.x);
+    afp sx = afp(pos.x) + flow_x;
+    afp sy = afp(pos.y) + flow_y;
+    int x0 = int(floor(sx));
+    int y0 = int(floor(sy));
+    afp alpha = sx - afp(x0);
+    afp beta = sy - afp(y0);
+    int x1 = x0 + 1; int y1 = y0 + 1;
+    x0 = clamp(x0, 0, p.w - 1); x1 = clamp(x1, 0, p.w - 1);
+    y0 = clamp(y0, 0, p.h - 1); y1 = clamp(y1, 0, p.h - 1);
+    int base = pos.z * p.cstep;
+    afp v00 = buffer_ld1(bottom_blob_data, base + y0 * p.w + x0);
+    afp v01 = buffer_ld1(bottom_blob_data, base + y0 * p.w + x1);
+    afp v10 = buffer_ld1(bottom_blob_data, base + y1 * p.w + x0);
+    afp v11 = buffer_ld1(bottom_blob_data, base + y1 * p.w + x1);
+    afp v = mix(mix(v00, v01, alpha), mix(v10, v11, alpha), beta);
+    buffer_st1(top_blob_data, pos.z * p.cstep + pos.y * p.w + pos.x, v);
+}
+)GLSL";
+ncnn::Layer* rifeWarpCreator(void*) { return new RifeWarp; }
+void rifeBenchLog(const QString& line)
+{
+    QFile f(QCoreApplication::applicationDirPath() + "/framegen-measure.log");
+    if(f.open(QIODevice::Append | QIODevice::Text))
+    {
+        QTextStream s(&f);
+        s << line << Qt::endl;
+    }
+}
+void rifeBenchThread()
+{
+    QString param = QCoreApplication::applicationDirPath() + "/models/rife-v4.6/flownet.param";
+    QString bin = QCoreApplication::applicationDirPath() + "/models/rife-v4.6/flownet.bin";
+    if(!QFile::exists(param) || !QFile::exists(bin)) return;
+    ncnn::Net net;
+    bool vulkan = ncnn::get_gpu_count() > 0;
+    net.opt.use_vulkan_compute = vulkan;
+    net.opt.use_fp16_packed = false;
+    net.opt.use_fp16_storage = true;
+    net.opt.use_fp16_arithmetic = false;
+    net.opt.use_int8_storage = false;
+    net.register_custom_layer("rife.Warp", rifeWarpCreator);
+    if(net.load_param(param.toLocal8Bit().constData()) != 0)
+    {
+        rifeBenchLog("[rife-bench] model=rife-v4.6 error=load_param");
+        return;
+    }
+    if(net.load_model(bin.toLocal8Bit().constData()) != 0)
+    {
+        rifeBenchLog("[rife-bench] model=rife-v4.6 error=load_model");
+        return;
+    }
+    const int W = 1920; const int H = 1080; const int PW = 1920; const int PH = 1088;
+    ncnn::Mat in0(PW, PH, 3); ncnn::Mat in1(PW, PH, 3); ncnn::Mat ts(PW, PH, 1);
+    for(int c = 0; c < 3; c++)
+    {
+        float* p0 = static_cast<float*>(in0.channel(c).data);
+        float* p1 = static_cast<float*>(in1.channel(c).data);
+        for(int y = 0; y < PH; y++)
+        {
+            for(int x = 0; x < PW; x++)
+            {
+                p0[y * PW + x] = ((x * 3 + y * 5 + c * 40) % 256) / 255.f;
+                p1[y * PW + x] = ((x * 3 + y * 5 + 17 + c * 40) % 256) / 255.f;
+            }
+        }
+    }
+    ts.fill(0.5f);
+    double sum = 0; double minv = 1e30; int runs = 0;
+    for(int i = 0; i < 12; i++)
+    {
+        auto t0 = std::chrono::steady_clock::now();
+        ncnn::Extractor ex = net.create_extractor();
+        ex.input("in0", in0);
+        ex.input("in1", in1);
+        ex.input("in2", ts);
+        ncnn::Mat out;
+        int ret = ex.extract("out0", out);
+        auto t1 = std::chrono::steady_clock::now();
+        double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if(ret != 0 || out.empty())
+        {
+            rifeBenchLog("[rife-bench] model=rife-v4.6 error=extract");
+            return;
+        }
+        if(i >= 2)
+        {
+            sum += ms;
+            minv = std::min(minv, ms);
+            runs++;
+        }
+    }
+    rifeBenchLog(QString("[rife-bench] model=rife-v4.6 width=%1 height=%2 padded=%3x%4 vulkan=%5 avg_ms=%6 min_ms=%7 runs=%8 warmup=2 input=dummy-rgb").arg(W).arg(H).arg(PW).arg(PH).arg(vulkan ? 1 : 0).arg(runs ? sum / runs : 0, 0, 'f', 3).arg(minv, 0, 'f', 3).arg(runs));
+}
+} // namespace
 
 extern "C" {
 #include <chiaki/time.h>
@@ -1156,7 +1342,13 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         }
 
         {
-				static qint64 measure_frames = 0;
+				static bool rife_bench_started = false;
+		if(!rife_bench_started)
+		{
+			rife_bench_started = true;
+			std::thread(rifeBenchThread).detach();
+		}
+		static qint64 measure_frames = 0;
 				static double measure_last_pts = -1.0;
 				static double measure_pts_interval_sum = 0.0;
 				static double measure_pts_interval_min = 0.0;
