@@ -1152,7 +1152,32 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             frame.recovered = true;
         }
 
-        const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        {
+				static qint64 measure_frames = 0;
+				static double measure_last_pts = -1.0;
+				static double measure_pts_interval_sum = 0.0;
+				static double measure_pts_interval_min = 0.0;
+				static double measure_pts_interval_max = 0.0;
+				static qint64 measure_pts_interval_samples = 0;
+				static double measure_duration_sum = 0.0;
+				static qint64 measure_recovered = 0;
+				static qint64 measure_frames_lost = 0;
+				measure_frames++;
+				if (measure_last_pts >= 0.0 && frame.pts > measure_last_pts) {
+				const double pts_interval = frame.pts - measure_last_pts;
+				measure_pts_interval_sum += pts_interval;
+				if (measure_pts_interval_samples == 0 || pts_interval < measure_pts_interval_min) 						measure_pts_interval_min = pts_interval;
+				if (measure_pts_interval_samples == 0 || pts_interval > measure_pts_interval_max) 						measure_pts_interval_max = pts_interval;
+				measure_pts_interval_samples++; 				}
+				measure_last_pts = frame.pts;
+				measure_duration_sum += frame.duration;
+				if (frame.recovered) 					measure_recovered++;
+				if (frames_lost > 0) 					measure_frames_lost += frames_lost;
+				if (measure_frames % 300 == 0) {
+				const double pts_interval_avg_ms = measure_pts_interval_samples > 0 ? measure_pts_interval_sum / static_cast<double>(measure_pts_interval_samples) * 1000.0 : 0.0;
+				const char *measure_format_name = frame.frame ? av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame.frame->format)) : nullptr;
+				qCInfo(chiakiGui).nospace() 						<< "[framegen-measure] frames=" << measure_frames 						<< " pts_interval_avg_ms=" << pts_interval_avg_ms 						<< " pts_interval_min_ms=" << measure_pts_interval_min * 1000.0 						<< " pts_interval_max_ms=" << measure_pts_interval_max * 1000.0 						<< " duration_avg_ms=" << measure_duration_sum / static_cast<double>(measure_frames) * 1000.0 						<< " recovered=" << measure_recovered 						<< " frames_lost=" << measure_frames_lost 						<< " width=" << (frame.frame ? frame.frame->width : 0) 						<< " height=" << (frame.frame ? frame.frame->height : 0) 						<< " format=" << (measure_format_name ? measure_format_name : "unknown") 						<< " hw=" << ((frame.frame && frame.frame->hw_frames_ctx) ? 1 : 0); 				} 			}
+				const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         QmlMainWindow *target_window = window;
         QMetaObject::invokeMethod(target_window, [target_window, frame, frames_lost, delivery_us]() mutable {
             target_window->presentFrame(frame, frames_lost, delivery_us);
