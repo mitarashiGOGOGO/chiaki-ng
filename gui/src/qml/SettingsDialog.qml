@@ -17,8 +17,8 @@ DialogView {
     property int selectedConsole: SettingsDialog.Console.PS5
     property bool quitControllerMapping: true
     id: dialog
-    title: qsTr("Settings")
-    header: qsTr("* Defaults in () to right of value or marked with (Default)")
+    title: qsTr("設定")
+    header: qsTr("* 既定値は値の右の () 内、または (Default) と表示")
     buttonVisible: false
     function flickContainsItem(flick, item) {
         let current = item;
@@ -175,7 +175,7 @@ DialogView {
             }
             TabButton {
                 id: general
-                text: qsTr("General")
+                text: qsTr("全般")
                 focusPolicy: Qt.NoFocus
                 Image {
                     anchors {
@@ -193,7 +193,7 @@ DialogView {
 
             TabButton {
                 id: video
-                text: qsTr("Video")
+                text: qsTr("映像")
                 focusPolicy: Qt.NoFocus
                 Image {
                     anchors {
@@ -223,7 +223,7 @@ DialogView {
 
             TabButton {
                 id: stream
-                text: qsTr("Stream")
+                text: qsTr("ストリーム")
                 focusPolicy: Qt.NoFocus
                 Image {
                     anchors {
@@ -282,7 +282,7 @@ DialogView {
             }
 
             TabButton {
-                text: qsTr("Consoles")
+                text: qsTr("本体")
                 id: consoles
                 focusPolicy: Qt.NoFocus
                 Image {
@@ -312,7 +312,7 @@ DialogView {
             }
 
             TabButton {
-                text: qsTr("Keys")
+                text: qsTr("キー")
                 id: keys
                 focusPolicy: Qt.NoFocus
                 Image {
@@ -342,7 +342,7 @@ DialogView {
             }
 
             TabButton {
-                text: qsTr("Controllers")
+                text: qsTr("コントローラー")
                 id: controllers
                 focusPolicy: Qt.NoFocus
                 Image {
@@ -372,7 +372,7 @@ DialogView {
             }
 
             TabButton {
-                text: qsTr("Remote")
+                text: qsTr("リモート")
                 id: remote
                 focusPolicy: Qt.NoFocus
                 Image {
@@ -465,48 +465,48 @@ DialogView {
 
                             Label {
                                 Layout.alignment: Qt.AlignRight
-                                text: qsTr("Action On Disconnect:")
+                                text: qsTr("切断時の動作:")
                             }
 
                         C.ComboBox {
                             id: disconnectAction
                             Layout.preferredWidth: 400
                             firstInFocusChain: true
-                            model: [qsTr("Do Nothing"), qsTr("Enter Sleep Mode"), qsTr("Ask")]
+                            model: [qsTr("何もしない"), qsTr("スリープモードに移行"), qsTr("確認する")]
                             currentIndex: Chiaki.settings.disconnectAction
                             onActivated: index => Chiaki.settings.disconnectAction = index
                         }
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Ask)")
+                            text: qsTr("（確認する）")
                         }
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("Action On Suspend:")
+                            text: qsTr("サスペンド時の動作:")
                         }
 
                         C.ComboBox {
                             Layout.preferredWidth: 400
-                            model: [qsTr("Do Nothing"), qsTr("Enter Sleep Mode")]
+                            model: [qsTr("何もしない"), qsTr("スリープモードに移行")]
                             currentIndex: Chiaki.settings.suspendAction
                             onActivated: index => Chiaki.settings.suspendAction = index
                         }
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Do Nothing)")
+                            text: qsTr("（何もしない）")
                         }
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("Steam Deck Haptics:")
+                            text: qsTr("Steam Deck ハプティクス:")
                             visible: (typeof Chiaki.settings.steamDeckHaptics !== "undefined")
                         }
 
                         C.CheckBox {
-                            text: qsTr("True haptics for SteamDeck, better quality but noisier")
+                            text: qsTr("SteamDeck 向け本格ハプティクス。高品質だが音が大きめ")
                             checked: {
                                 if(typeof Chiaki.settings.steamDeckHaptics !== "undefined")
                                     Chiaki.settings.steamDeckHaptics
@@ -519,7 +519,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Unchecked)")
+                            text: qsTr("（オフ）")
                             visible: (typeof Chiaki.settings.steamDeckHaptics !== "undefined")
                         }
 
@@ -543,7 +543,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Unchecked)")
+                            text: qsTr("（オフ）")
                             visible: typeof Chiaki.settings.verticalDeck !== "undefined"
                         }
 
@@ -603,7 +603,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Unchecked)")
+                            text: qsTr("（オフ）")
                         }
 
                         Label {
@@ -628,7 +628,7 @@ DialogView {
 
                             Label {
                                 Layout.alignment: Qt.AlignRight
-                                text: qsTr("(Checked)")
+                                text: qsTr("（オン）")
                             }
                         }
                         RowLayout {
@@ -888,7 +888,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("(Unchecked)")
+                        text: qsTr("（オフ）")
                     }
 
                     Label {
@@ -902,7 +902,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("(Checked)")
+                        text: qsTr("（オン）")
                     }
 
                     Label {
@@ -921,7 +921,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("(Unchecked)")
+                        text: qsTr("（オフ）")
                     }
 
                     Label {
@@ -982,7 +982,7 @@ DialogView {
 
                     C.ComboBox {
                         Layout.preferredWidth: 400
-                        model: [qsTr("None"), qsTr("Oversample"), qsTr("Hermite"), qsTr("Linear"), qsTr("Cubic")]
+                        model: [qsTr("なし"), qsTr("Oversample"), qsTr("Hermite"), qsTr("Linear"), qsTr("Cubic")]
                         enabled: !Chiaki.settings.directFrameMapping
                         currentIndex: Chiaki.settings.directFrameMapping ? 0 : Chiaki.settings.placeboFrameMixer
                         onActivated: index => Chiaki.settings.placeboFrameMixer = index
@@ -1030,7 +1030,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("(Unchecked)")
+                        text: qsTr("（オフ）")
                         visible: Chiaki.settings.rendererBackend == 0
                     }
 
@@ -1157,7 +1157,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignCenter
-                        text: qsTr("Remote")
+                        text: qsTr("リモート")
                     }
 
                     Label {
@@ -1566,7 +1566,7 @@ DialogView {
                             popup.width: 700
                             popup.font.pixelSize: 16
                             firstInFocusChain: true
-                            model: [qsTr("Auto")].concat(Chiaki.settings.availableAudioOutDevices)
+                            model: [qsTr("自動")].concat(Chiaki.settings.availableAudioOutDevices)
                             currentIndex: Math.max(0, model.indexOf(Chiaki.settings.audioOutDevice))
                             onActivated: (index) => Chiaki.settings.audioOutDevice = index ? model[index] : ""
                             KeyNavigation.down: audioInDevice
@@ -1589,7 +1589,7 @@ DialogView {
                             popup.x: (width - popup.width) / 2
                             popup.width: 700
                             popup.font.pixelSize: 16
-                            model: [qsTr("Auto")].concat(Chiaki.settings.availableAudioInDevices)
+                            model: [qsTr("自動")].concat(Chiaki.settings.availableAudioInDevices)
                             currentIndex: Math.max(0, model.indexOf(Chiaki.settings.audioInDevice))
                             onActivated: (index) => Chiaki.settings.audioInDevice = index ? model[index] : ""
                             KeyNavigation.up: audioOutDevice
@@ -1676,7 +1676,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Unchecked)")
+                            text: qsTr("（オフ）")
                         }
 
                         Label {
@@ -1694,7 +1694,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Unchecked)")
+                            text: qsTr("（オフ）")
                             visible: typeof Chiaki.settings.speechProcessing !== "undefined"
                         }
 
@@ -1828,7 +1828,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Unchecked)")
+                            text: qsTr("（オフ）")
                         }
 
                         Label {
@@ -1844,7 +1844,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Unchecked)")
+                            text: qsTr("（オフ）")
                         }
                     }
                 }
@@ -2216,7 +2216,7 @@ DialogView {
 
                         Button {
                             id: resetAllKeys
-                            text: "Reset All Keys"
+                            text: "すべてのキーをリセット"
                             Layout.alignment: Qt.AlignRight
                             property bool firstInFocusChain: true
                             property bool lastInFocusChain: false
@@ -2582,7 +2582,7 @@ DialogView {
 
                             Label {
                                 Layout.alignment: Qt.AlignRight
-                                text: qsTr("(Checked)")
+                                text: qsTr("（オン）")
                             }
                         }
                         RowLayout {
@@ -2610,7 +2610,7 @@ DialogView {
 
                             Label {
                                 Layout.alignment: Qt.AlignRight
-                                text: qsTr("(Checked)")
+                                text: qsTr("（オン）")
                             }
                         }
 
@@ -2774,7 +2774,7 @@ DialogView {
 
                             Label {
                                 Layout.alignment: Qt.AlignRight
-                                text: qsTr("(Unchecked)")
+                                text: qsTr("（オフ）")
                             }
                         }
                         RowLayout {
@@ -2918,7 +2918,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("(Unchecked)")
+                            text: qsTr("（オフ）")
                         }
 
                         Label {
