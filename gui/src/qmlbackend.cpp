@@ -155,30 +155,30 @@ void rifeBenchLog(const QString& line)
         s << line << Qt::endl;
     }
 }
-void rifeBenchThread()
+void rifeBenchOne(const char* model, int PW, int PH, bool fp16arith, bool fp16packed)
 {
-    QString param = QCoreApplication::applicationDirPath() + "/models/rife-v4.6/flownet.param";
-    QString bin = QCoreApplication::applicationDirPath() + "/models/rife-v4.6/flownet.bin";
+    QString param = QCoreApplication::applicationDirPath() + "/models/" + model + "/flownet.param";
+    QString bin = QCoreApplication::applicationDirPath() + "/models/" + model + "/flownet.bin";
     if(!QFile::exists(param) || !QFile::exists(bin)) return;
     ncnn::Net net;
     bool vulkan = ncnn::get_gpu_count() > 0;
     net.opt.use_vulkan_compute = vulkan;
-    net.opt.use_fp16_packed = false;
+    net.opt.use_fp16_packed = fp16packed;
     net.opt.use_fp16_storage = true;
-    net.opt.use_fp16_arithmetic = false;
+    net.opt.use_fp16_arithmetic = fp16arith;
     net.opt.use_int8_storage = false;
     net.register_custom_layer("rife.Warp", rifeWarpCreator);
+    QString label = QString("[rife-bench] model=%1 width=%2 height=%3 fp16arith=%4 fp16packed=%5 vulkan=%6").arg(model).arg(PW).arg(PH).arg(fp16arith ? 1 : 0).arg(fp16packed ? 1 : 0).arg(vulkan ? 1 : 0);
     if(net.load_param(param.toLocal8Bit().constData()) != 0)
     {
-        rifeBenchLog("[rife-bench] model=rife-v4.6 error=load_param");
+        rifeBenchLog(label + " error=load_param");
         return;
     }
     if(net.load_model(bin.toLocal8Bit().constData()) != 0)
     {
-        rifeBenchLog("[rife-bench] model=rife-v4.6 error=load_model");
+        rifeBenchLog(label + " error=load_model");
         return;
     }
-    const int W = 1920; const int H = 1080; const int PW = 1920; const int PH = 1088;
     ncnn::Mat in0(PW, PH, 3); ncnn::Mat in1(PW, PH, 3); ncnn::Mat ts(PW, PH, 1);
     for(int c = 0; c < 3; c++)
     {
@@ -208,7 +208,7 @@ void rifeBenchThread()
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         if(ret != 0 || out.empty())
         {
-            rifeBenchLog("[rife-bench] model=rife-v4.6 error=extract");
+            rifeBenchLog(label + " error=extract");
             return;
         }
         if(i >= 2)
@@ -218,7 +218,15 @@ void rifeBenchThread()
             runs++;
         }
     }
-    rifeBenchLog(QString("[rife-bench] model=rife-v4.6 width=%1 height=%2 padded=%3x%4 vulkan=%5 avg_ms=%6 min_ms=%7 runs=%8 warmup=2 input=dummy-rgb").arg(W).arg(H).arg(PW).arg(PH).arg(vulkan ? 1 : 0).arg(runs ? sum / runs : 0, 0, 'f', 3).arg(minv, 0, 'f', 3).arg(runs));
+    rifeBenchLog(label + QString(" avg_ms=%1 min_ms=%2 runs=%3 warmup=2 input=dummy-rgb").arg(runs ? sum / runs : 0, 0, 'f', 3).arg(minv, 0, 'f', 3).arg(runs));
+}
+void rifeBenchThread()
+{
+    rifeBenchOne("rife-v4.6", 1920, 1088, false, false);
+    rifeBenchOne("rife-v4.6", 1920, 1088, true, true);
+    rifeBenchOne("rife-v4.6", 960, 544, true, true);
+    rifeBenchOne("rife-v4.25-lite", 1920, 1088, true, true);
+    rifeBenchOne("rife-v4.25-lite", 960, 544, true, true);
 }
 } // namespace
 
