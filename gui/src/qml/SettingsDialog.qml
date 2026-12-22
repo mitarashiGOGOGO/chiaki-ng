@@ -754,7 +754,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("Hardware Decoder:")
+                            text: qsTr("ハードウェアデコーダー:")
                         }
 
                     RowLayout {
@@ -931,7 +931,7 @@ DialogView {
 
                     C.ComboBox {
                         Layout.preferredWidth: 520
-                        model: [qsTr("Fast"), qsTr("Default"), qsTr("High Quality"), qsTr("High Quality + Spatial Upscaling"), qsTr("High Quality + Advanced Spatial Upscaling"), qsTr("Custom")]
+                        model: [qsTr("Fast"), qsTr("既定"), qsTr("High Quality"), qsTr("High Quality + Spatial Upscaling"), qsTr("High Quality + Advanced Spatial Upscaling"), qsTr("カスタム")]
                         currentIndex: Chiaki.settings.videoPreset
                         onActivated: (index) => {
                             Chiaki.settings.videoPreset = index;
@@ -1162,7 +1162,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("Resolution:")
+                        text: qsTr("解像度:")
                     }
 
                     C.ComboBox {
@@ -1251,7 +1251,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("FPS:")
+                        text: qsTr("フレームレート:")
                     }
 
                     C.ComboBox {
@@ -1328,7 +1328,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("Bitrate:")
+                        text: qsTr("ビットレート:")
                     }
 
                     C.Slider {
@@ -1466,7 +1466,7 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("Codec:")
+                        text: qsTr("コーデック:")
                         visible: selectedConsole == SettingsDialog.Console.PS5
                     }
 
@@ -1604,7 +1604,7 @@ DialogView {
 
                         Label {
                             Layout.alignment: Qt.AlignRight
-                            text: qsTr("Audio Buffer Size:")
+                            text: qsTr("音声バッファサイズ:")
                         }
 
                         C.Slider {
