@@ -32,6 +32,9 @@
 #include <QDesktopServices>
 #include <QtConcurrent>
 #include <QTimer>
+#include <QCoreApplication>
+#include <QFile>
+#include <QTextStream>
 
 extern "C" {
 #include <chiaki/time.h>
@@ -1176,7 +1179,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 				if (measure_frames % 300 == 0) {
 				const double pts_interval_avg_ms = measure_pts_interval_samples > 0 ? measure_pts_interval_sum / static_cast<double>(measure_pts_interval_samples) * 1000.0 : 0.0;
 				const char *measure_format_name = frame.frame ? av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame.frame->format)) : nullptr;
-				qCInfo(chiakiGui).nospace() 						<< "[framegen-measure] frames=" << measure_frames 						<< " pts_interval_avg_ms=" << pts_interval_avg_ms 						<< " pts_interval_min_ms=" << measure_pts_interval_min * 1000.0 						<< " pts_interval_max_ms=" << measure_pts_interval_max * 1000.0 						<< " duration_avg_ms=" << measure_duration_sum / static_cast<double>(measure_frames) * 1000.0 						<< " recovered=" << measure_recovered 						<< " frames_lost=" << measure_frames_lost 						<< " width=" << (frame.frame ? frame.frame->width : 0) 						<< " height=" << (frame.frame ? frame.frame->height : 0) 						<< " format=" << (measure_format_name ? measure_format_name : "unknown") 						<< " hw=" << ((frame.frame && frame.frame->hw_frames_ctx) ? 1 : 0); 				} 			}
+				qCInfo(chiakiGui).nospace() 						<< "[framegen-measure] frames=" << measure_frames 						<< " pts_interval_avg_ms=" << pts_interval_avg_ms 						<< " pts_interval_min_ms=" << measure_pts_interval_min * 1000.0 						<< " pts_interval_max_ms=" << measure_pts_interval_max * 1000.0 						<< " duration_avg_ms=" << measure_duration_sum / static_cast<double>(measure_frames) * 1000.0 						<< " recovered=" << measure_recovered 						<< " frames_lost=" << measure_frames_lost 						<< " width=" << (frame.frame ? frame.frame->width : 0) 						<< " height=" << (frame.frame ? frame.frame->height : 0) 						<< " format=" << (measure_format_name ? measure_format_name : "unknown") 						<< " hw=" << ((frame.frame && frame.frame->hw_frames_ctx) ? 1 : 0); { QFile measure_file(QCoreApplication::applicationDirPath() + "/framegen-measure.log"); if (measure_file.open(QIODevice::Append | QIODevice::Text)) { QTextStream measure_out(&measure_file); measure_out << "[framegen-measure] frames=" << measure_frames << " pts_interval_avg_ms=" << pts_interval_avg_ms << " pts_interval_min_ms=" << measure_pts_interval_min * 1000.0 << " pts_interval_max_ms=" << measure_pts_interval_max * 1000.0 << " duration_avg_ms=" << measure_duration_sum / static_cast<double>(measure_frames) * 1000.0 << " recovered=" << measure_recovered << " frames_lost=" << measure_frames_lost << " width=" << (frame.frame ? frame.frame->width : 0) << " height=" << (frame.frame ? frame.frame->height : 0) << " format=" << (measure_format_name ? measure_format_name : "unknown") << " hw=" << ((frame.frame && frame.frame->hw_frames_ctx) ? 1 : 0) << Qt::endl; } } 				} 			}
 				const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         QmlMainWindow *target_window = window;
         QMetaObject::invokeMethod(target_window, [target_window, frame, frames_lost, delivery_us]() mutable {
