@@ -235,8 +235,129 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
+#include <libavutil/imgutils.h>
+#include <libswscale/swscale.h>
 }
 
+// Generate a midpoint frame with half-resolution RIFE v4.6 (960x544).
+// Returns nullptr on any failure (missing model, scene cut, conversion or
+// inference error) so the caller can fall back to the blended frame.
+static AVFrame *rifeGenerateIntermediateFrame(const AVFrame *prev, const AVFrame *cur, double diff_avg)
+{
+    if (!prev || !cur || diff_avg >= 8.0)
+        return nullptr;
+    if (prev->hw_frames_ctx || cur->hw_frames_ctx || prev->width <= 0 || prev->height <= 0 || cur->width <= 0 || cur->height <= 0 || prev->format == AV_PIX_FMT_NONE || cur->format == AV_PIX_FMT_NONE || !prev->data[0] || !cur->data[0])
+        return nullptr;
+    static ncnn::Net *rife_net = nullptr;
+    static bool rife_load_tried = false;
+    static bool rife_ready = false;
+    if (!rife_load_tried) {
+        rife_load_tried = true;
+        const QString param = QCoreApplication::applicationDirPath() + "/models/rife-v4.6/flownet.param";
+        const QString bin = QCoreApplication::applicationDirPath() + "/models/rife-v4.6/flownet.bin";
+        if (QFile::exists(param) && QFile::exists(bin)) {
+            rife_net = new ncnn::Net;
+            rife_net->opt.use_vulkan_compute = ncnn::get_gpu_count() > 0;
+            rife_net->opt.use_fp16_packed = true;
+            rife_net->opt.use_fp16_storage = true;
+            rife_net->opt.use_fp16_arithmetic = true;
+            rife_net->opt.use_int8_storage = false;
+            rife_net->register_custom_layer("rife.Warp", rifeWarpCreator);
+            rife_ready = rife_net->load_param(param.toLocal8Bit().constData()) == 0 && rife_net->load_model(bin.toLocal8Bit().constData()) == 0;
+        }
+    }
+    if (!rife_ready || !rife_net)
+        return nullptr;
+    auto convert_frame = [](const AVFrame *src, int dst_w, int dst_h, AVPixelFormat dst_fmt) -> AVFrame * {
+        AVFrame *dst = av_frame_alloc();
+        if (!dst)
+            return nullptr;
+        dst->format = dst_fmt;
+        dst->width = dst_w;
+        dst->height = dst_h;
+        if (av_frame_get_buffer(dst, 32) < 0) {
+            av_frame_free(&dst);
+            return nullptr;
+        }
+        SwsContext *sws = sws_getContext(src->width, src->height, static_cast<AVPixelFormat>(src->format), dst_w, dst_h, dst_fmt, SWS_BILINEAR, nullptr, nullptr, nullptr);
+        if (!sws) {
+            av_frame_free(&dst);
+            return nullptr;
+        }
+        const int src_range = src->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
+        const int dst_range = dst_fmt == AV_PIX_FMT_RGB24 ? 1 : (src_range && dst_fmt == static_cast<AVPixelFormat>(src->format) ? 1 : 0);
+        sws_setColorspaceDetails(sws, sws_getCoefficients(SWS_CS_ITU709), src_range, sws_getCoefficients(SWS_CS_ITU709), dst_range, 0, 1 << 16, 1 << 16);
+        const int scaled = sws_scale(sws, src->data, src->linesize, 0, src->height, dst->data, dst->linesize);
+        sws_freeContext(sws);
+        if (scaled <= 0) {
+            av_frame_free(&dst);
+            return nullptr;
+        }
+        return dst;
+    };
+    AVFrame *rgb_prev = convert_frame(prev, 960, 544, AV_PIX_FMT_RGB24);
+    AVFrame *rgb_cur = convert_frame(cur, 960, 544, AV_PIX_FMT_RGB24);
+    if (!rgb_prev || !rgb_cur) {
+        if (rgb_prev) av_frame_free(&rgb_prev);
+        if (rgb_cur) av_frame_free(&rgb_cur);
+        return nullptr;
+    }
+    ncnn::Mat in0(960, 544, 3);
+    ncnn::Mat in1(960, 544, 3);
+    ncnn::Mat timestep(960, 544, 1);
+    timestep.fill(0.5f);
+    for (int c = 0; c < 3; c++) {
+        float *p0 = static_cast<float *>(in0.channel(c).data);
+        float *p1 = static_cast<float *>(in1.channel(c).data);
+        for (int y = 0; y < 544; y++) {
+            const unsigned char *row0 = rgb_prev->data[0] + y * rgb_prev->linesize[0];
+            const unsigned char *row1 = rgb_cur->data[0] + y * rgb_cur->linesize[0];
+            for (int x = 0; x < 960; x++) {
+                p0[y * 960 + x] = row0[x * 3 + c] / 255.f;
+                p1[y * 960 + x] = row1[x * 3 + c] / 255.f;
+            }
+        }
+    }
+    av_frame_free(&rgb_prev);
+    av_frame_free(&rgb_cur);
+    ncnn::Extractor ex = rife_net->create_extractor();
+    ex.input("in0", in0);
+    ex.input("in1", in1);
+    ex.input("in2", timestep);
+    ncnn::Mat out;
+    if (ex.extract("out0", out) != 0 || out.empty() || out.w < 960 || out.h < 544 || out.c < 3)
+        return nullptr;
+    AVFrame *rgb_out = av_frame_alloc();
+    if (!rgb_out)
+        return nullptr;
+    rgb_out->format = AV_PIX_FMT_RGB24;
+    rgb_out->width = 960;
+    rgb_out->height = 544;
+    rgb_out->color_range = AVCOL_RANGE_JPEG;
+    if (av_frame_get_buffer(rgb_out, 32) < 0) {
+        av_frame_free(&rgb_out);
+        return nullptr;
+    }
+    for (int y = 0; y < 544; y++) {
+        unsigned char *row = rgb_out->data[0] + y * rgb_out->linesize[0];
+        for (int x = 0; x < 960; x++) {
+            for (int c = 0; c < 3; c++) {
+                const float *plane = static_cast<const float *>(out.channel(c).data);
+                const float v = plane[y * out.w + x];
+                row[x * 3 + c] = static_cast<unsigned char>(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f);
+            }
+        }
+    }
+    AVFrame *result = convert_frame(rgb_out, prev->width, prev->height, static_cast<AVPixelFormat>(prev->format));
+    av_frame_free(&rgb_out);
+    if (!result)
+        return nullptr;
+    av_frame_copy_props(result, prev);
+    result->format = prev->format;
+    result->width = prev->width;
+    result->height = prev->height;
+    return result;
+}
 static bool detailedVerboseTelemetryEnabled()
 {
     return qEnvironmentVariableIntValue("CHIAKI_VERBOSE_LOG_NOISE") == 1;
@@ -1364,7 +1485,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 				static qint64 measure_pts_interval_samples = 0;
 				static double measure_duration_sum = 0.0;
 				static qint64 measure_recovered = 0;
-				static qint64 measure_frames_lost = 0; static qint64 measure_dup_frames = 0; static qint64 measure_blend_frames = 0; static qint64 measure_held_count = 0; static qint64 measure_fb_recovered = 0; static qint64 measure_fb_lost = 0; static qint64 measure_fb_no_luma = 0; static qint64 measure_fb_pts = 0; static qint64 measure_fb_format = 0; static qint64 measure_fb_clone = 0; static qint64 measure_fb_blendfail = 0; static qint64 measure_normal_count = 0; static qint64 measure_dup_streak = 0; static double measure_last_diff_avg = 0.0; static bool measure_current_dup = false; static bool measure_current_checked = false; static bool measure_current_has_luma = false; static ChiakiFfmpegFrame measure_held_frame = {}; static AVFrame *measure_held_sw_frame = nullptr; static bool measure_held_valid = false; static qint64 measure_dup_checked = 0; static double measure_transfer_ms_sum = 0.0; static qint64 measure_transfer_samples = 0; static AVFrame *measure_sw_frame = nullptr; static unsigned char measure_prev_samples[64 * 36] = {}; static bool measure_prev_valid = false; static int measure_prev_width = 0; static int measure_prev_height = 0;
+				static qint64 measure_frames_lost = 0; static qint64 measure_dup_frames = 0; static qint64 measure_blend_frames = 0; static qint64 measure_rife_frames = 0; static qint64 measure_rife_fallback = 0; static qint64 measure_held_count = 0; static qint64 measure_fb_recovered = 0; static qint64 measure_fb_lost = 0; static qint64 measure_fb_no_luma = 0; static qint64 measure_fb_pts = 0; static qint64 measure_fb_format = 0; static qint64 measure_fb_clone = 0; static qint64 measure_fb_blendfail = 0; static qint64 measure_normal_count = 0; static qint64 measure_dup_streak = 0; static double measure_last_diff_avg = 0.0; static bool measure_current_dup = false; static bool measure_current_checked = false; static bool measure_current_has_luma = false; static ChiakiFfmpegFrame measure_held_frame = {}; static AVFrame *measure_held_sw_frame = nullptr; static bool measure_held_valid = false; static qint64 measure_dup_checked = 0; static double measure_transfer_ms_sum = 0.0; static qint64 measure_transfer_samples = 0; static AVFrame *measure_sw_frame = nullptr; static unsigned char measure_prev_samples[64 * 36] = {}; static bool measure_prev_valid = false; static int measure_prev_width = 0; static int measure_prev_height = 0;
 				measure_frames++;
 				if (measure_last_pts >= 0.0 && frame.pts > measure_last_pts) {
 				const double pts_interval = frame.pts - measure_last_pts;
@@ -1379,7 +1500,10 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 				{ measure_current_dup = false; measure_current_checked = false; measure_current_has_luma = false; const AVFrame *measure_luma_frame = nullptr; if (frame.frame && frame.frame->hw_frames_ctx) { av_frame_free(&measure_sw_frame); measure_sw_frame = av_frame_alloc(); if (measure_sw_frame) { const qint64 measure_transfer_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us()); if (av_hwframe_transfer_data(measure_sw_frame, frame.frame, 0) >= 0) { const qint64 measure_transfer_end_us = static_cast<qint64>(chiaki_time_now_monotonic_us()); if (measure_transfer_end_us >= measure_transfer_begin_us) { measure_transfer_ms_sum += static_cast<double>(measure_transfer_end_us - measure_transfer_begin_us) / 1000.0; measure_transfer_samples++; } measure_luma_frame = measure_sw_frame; } } } else if (frame.frame && frame.frame->data[0]) { measure_luma_frame = frame.frame; } if (measure_luma_frame && measure_luma_frame->data[0] && measure_luma_frame->width > 0 && measure_luma_frame->height > 0 && measure_luma_frame->linesize[0] > 0) { measure_current_has_luma = true; const int measure_step_bytes = (measure_luma_frame->format == AV_PIX_FMT_P010LE || measure_luma_frame->format == AV_PIX_FMT_P016LE || measure_luma_frame->format == AV_PIX_FMT_YUV420P10LE || measure_luma_frame->format == AV_PIX_FMT_YUV420P16LE) ? 2 : 1; if (measure_luma_frame->linesize[0] >= measure_luma_frame->width * measure_step_bytes) { unsigned char measure_cur_samples[64 * 36] = {}; double measure_diff_sum = 0.0; const bool measure_can_compare = measure_prev_valid && measure_prev_width == measure_luma_frame->width && measure_prev_height == measure_luma_frame->height; for (int measure_y = 0; measure_y < 36; measure_y++) { const int measure_sy = (measure_y * measure_luma_frame->height) / 36; const unsigned char *measure_row = measure_luma_frame->data[0] + measure_sy * measure_luma_frame->linesize[0]; for (int measure_x = 0; measure_x < 64; measure_x++) { const int measure_sx = (measure_x * measure_luma_frame->width) / 64; const unsigned char measure_value = measure_row[measure_sx * measure_step_bytes + (measure_step_bytes - 1)]; const int measure_index = measure_y * 64 + measure_x; measure_cur_samples[measure_index] = measure_value; if (measure_can_compare) { const int measure_diff = static_cast<int>(measure_value) - static_cast<int>(measure_prev_samples[measure_index]); measure_diff_sum += measure_diff < 0 ? -measure_diff : measure_diff; } } } if (measure_can_compare) { measure_current_checked = true; measure_dup_checked++; measure_last_diff_avg = measure_diff_sum / (64.0 * 36.0); if (measure_last_diff_avg < 1.0) { measure_dup_streak++; if (measure_dup_streak > 10) { measure_current_dup = false; measure_prev_valid = false; measure_dup_streak = 0; } else { measure_current_dup = true; measure_dup_frames++; } } else { measure_dup_streak = 0; } } for (int measure_index = 0; measure_index < 64 * 36; measure_index++) measure_prev_samples[measure_index] = measure_cur_samples[measure_index]; measure_prev_valid = true; measure_prev_width = measure_luma_frame->width; measure_prev_height = measure_luma_frame->height; } } } if (measure_frames % 300 == 0) {
 				const double pts_interval_avg_ms = measure_pts_interval_samples > 0 ? measure_pts_interval_sum / static_cast<double>(measure_pts_interval_samples) * 1000.0 : 0.0;
 				const char *measure_format_name = frame.frame ? av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame.frame->format)) : nullptr;
-				qCInfo(chiakiGui).nospace() 						<< "[framegen-measure] frames=" << measure_frames 						<< " pts_interval_avg_ms=" << pts_interval_avg_ms 						<< " pts_interval_min_ms=" << measure_pts_interval_min * 1000.0 						<< " pts_interval_max_ms=" << measure_pts_interval_max * 1000.0 						<< " duration_avg_ms=" << measure_duration_sum / static_cast<double>(measure_frames) * 1000.0 						<< " recovered=" << measure_recovered 						<< " frames_lost=" << measure_frames_lost 						<< " width=" << (frame.frame ? frame.frame->width : 0) 						<< " height=" << (frame.frame ? frame.frame->height : 0) 						<< " format=" << (measure_format_name ? measure_format_name : "unknown") 						<< " hw=" << ((frame.frame && frame.frame->hw_frames_ctx) ? 1 : 0) << " dup=" << measure_dup_frames << "/" << measure_dup_checked << " transfer_avg_ms=" << (measure_transfer_samples > 0 ? measure_transfer_ms_sum / static_cast<double>(measure_transfer_samples) : 0.0) << " blend=" << measure_blend_frames << " held=" << measure_held_count << " fb_recovered=" << measure_fb_recovered << " fb_lost=" << measure_fb_lost << " fb_no_luma=" << measure_fb_no_luma << " fb_pts=" << measure_fb_pts << " fb_format=" << measure_fb_format << " fb_clone=" << measure_fb_clone << " fb_blendfail=" << measure_fb_blendfail << " normal=" << measure_normal_count << " diff_avg=" << measure_last_diff_avg; { QFile measure_file(QCoreApplication::applicationDirPath() + "/framegen-measure.log"); if (measure_file.open(QIODevice::Append | QIODevice::Text)) { QTextStream measure_out(&measure_file); measure_out << "[framegen-measure] frames=" << measure_frames << " pts_interval_avg_ms=" << pts_interval_avg_ms << " pts_interval_min_ms=" << measure_pts_interval_min * 1000.0 << " pts_interval_max_ms=" << measure_pts_interval_max * 1000.0 << " duration_avg_ms=" << measure_duration_sum / static_cast<double>(measure_frames) * 1000.0 << " recovered=" << measure_recovered << " frames_lost=" << measure_frames_lost << " width=" << (frame.frame ? frame.frame->width : 0) << " height=" << (frame.frame ? frame.frame->height : 0) << " format=" << (measure_format_name ? measure_format_name : "unknown") << " hw=" << ((frame.frame && frame.frame->hw_frames_ctx) ? 1 : 0) << " dup=" << measure_dup_frames << "/" << measure_dup_checked << " transfer_avg_ms=" << (measure_transfer_samples > 0 ? measure_transfer_ms_sum / static_cast<double>(measure_transfer_samples) : 0.0) << " blend=" << measure_blend_frames << " held=" << measure_held_count << " fb_recovered=" << measure_fb_recovered << " fb_lost=" << measure_fb_lost << " fb_no_luma=" << measure_fb_no_luma << " fb_pts=" << measure_fb_pts << " fb_format=" << measure_fb_format << " fb_clone=" << measure_fb_clone << " fb_blendfail=" << measure_fb_blendfail << " normal=" << measure_normal_count << " diff_avg=" << measure_last_diff_avg << Qt::endl; } } } { auto blend_dispatch = [this](ChiakiFfmpegFrame dispatch_frame, int32_t dispatch_lost) { QmlMainWindow *target_window = window; const qint64 dispatch_delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us()); QMetaObject::invokeMethod(target_window, [target_window, dispatch_frame, dispatch_lost, dispatch_delivery_us]() mutable { target_window->presentFrame(dispatch_frame, dispatch_lost, dispatch_delivery_us); }); }; auto blend_clear_held = []() { if (measure_held_valid) { av_frame_free(&measure_held_frame.frame); av_frame_free(&measure_held_sw_frame); measure_held_valid = false; } }; const bool blend_fallback = frame.recovered || frames_lost > 2 || !measure_current_has_luma || !frame.frame; if (blend_fallback) { if (frame.recovered) measure_fb_recovered++; else if (frames_lost > 2) measure_fb_lost++; else measure_fb_no_luma++; measure_normal_count++; blend_clear_held(); } else if (measure_current_checked && measure_current_dup) { av_frame_free(&frame.frame); return; } else { AVFrame *current_sw = (frame.frame->hw_frames_ctx && measure_sw_frame && measure_sw_frame->data[0]) ? measure_sw_frame : frame.frame; if (measure_held_valid && frame.pts <= measure_held_frame.pts) { measure_fb_pts++; blend_clear_held(); } else if (measure_held_valid && (frame.frame->width != measure_held_frame.frame->width || frame.frame->height != measure_held_frame.frame->height || !measure_held_sw_frame || current_sw->format != measure_held_sw_frame->format || current_sw->width != measure_held_sw_frame->width || current_sw->height != measure_held_sw_frame->height)) { measure_fb_format++; blend_clear_held(); } if (!measure_held_valid) { AVFrame *sw_clone = av_frame_clone(current_sw); if (sw_clone) { measure_held_frame = frame; measure_held_sw_frame = sw_clone; measure_held_valid = true; measure_held_count++; return; } measure_fb_clone++; measure_normal_count++; } else { AVFrame *blend_frame = av_frame_alloc(); bool blend_ok = false; if (blend_frame) { blend_frame->format = measure_held_sw_frame->format; blend_frame->width = measure_held_sw_frame->width; blend_frame->height = measure_held_sw_frame->height; if (av_frame_get_buffer(blend_frame, 32) >= 0) { av_frame_copy_props(blend_frame, measure_held_sw_frame); blend_frame->format = measure_held_sw_frame->format; blend_frame->width = measure_held_sw_frame->width; blend_frame->height = measure_held_sw_frame->height; const AVPixFmtDescriptor *blend_desc = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(blend_frame->format)); for (int blend_plane = 0; blend_plane < 4; blend_plane++) { if (!blend_frame->data[blend_plane] || !measure_held_sw_frame->data[blend_plane] || !current_sw->data[blend_plane]) continue; int blend_rows = blend_frame->height; if (blend_plane > 0 && blend_desc) blend_rows = (blend_frame->height + (1 << blend_desc->log2_chroma_h) - 1) >> blend_desc->log2_chroma_h; int blend_bytes = blend_frame->linesize[blend_plane]; if (measure_held_sw_frame->linesize[blend_plane] < blend_bytes) blend_bytes = measure_held_sw_frame->linesize[blend_plane]; if (current_sw->linesize[blend_plane] < blend_bytes) blend_bytes = current_sw->linesize[blend_plane]; if (blend_bytes <= 0) continue; for (int blend_y = 0; blend_y < blend_rows; blend_y++) { unsigned char *blend_row = blend_frame->data[blend_plane] + blend_y * blend_frame->linesize[blend_plane]; const unsigned char *held_row = measure_held_sw_frame->data[blend_plane] + blend_y * measure_held_sw_frame->linesize[blend_plane]; const unsigned char *current_row = current_sw->data[blend_plane] + blend_y * current_sw->linesize[blend_plane]; for (int blend_x = 0; blend_x < blend_bytes; blend_x++) blend_row[blend_x] = static_cast<unsigned char>((static_cast<int>(held_row[blend_x]) + static_cast<int>(current_row[blend_x])) / 2); } } blend_ok = true; } } AVFrame *new_held_sw = av_frame_clone(current_sw); if (blend_ok && new_held_sw) { ChiakiFfmpegFrame held_out = measure_held_frame; held_out.duration = 1.0 / 60.0; blend_dispatch(held_out, frames_lost); ChiakiFfmpegFrame blend_out = {blend_frame, measure_held_frame.pts + 1.0 / 60.0, 1.0 / 60.0, false}; blend_dispatch(blend_out, 0); measure_blend_frames++; av_frame_free(&measure_held_sw_frame); measure_held_frame = frame; measure_held_sw_frame = new_held_sw; measure_held_valid = true; measure_held_count++; return; } if (blend_frame) av_frame_free(&blend_frame); if (new_held_sw) av_frame_free(&new_held_sw); measure_fb_blendfail++; measure_normal_count++; blend_clear_held(); } } 				} 			}
+				qCInfo(chiakiGui).nospace() 						<< "[framegen-measure] frames=" << measure_frames 						<< " pts_interval_avg_ms=" << pts_interval_avg_ms 						<< " pts_interval_min_ms=" << measure_pts_interval_min * 1000.0 						<< " pts_interval_max_ms=" << measure_pts_interval_max * 1000.0 						<< " duration_avg_ms=" << measure_duration_sum / static_cast<double>(measure_frames) * 1000.0 						<< " recovered=" << measure_recovered 						<< " frames_lost=" << measure_frames_lost 						<< " width=" << (frame.frame ? frame.frame->width : 0) 						<< " height=" << (frame.frame ? frame.frame->height : 0) 						<< " format=" << (measure_format_name ? measure_format_name : "unknown") 						<< " hw=" << ((frame.frame && frame.frame->hw_frames_ctx) ? 1 : 0) << " dup=" << measure_dup_frames << "/" << measure_dup_checked << " transfer_avg_ms=" << (measure_transfer_samples > 0 ? measure_transfer_ms_sum / static_cast<double>(measure_transfer_samples) : 0.0) << " blend=" << measure_blend_frames << " held=" << measure_held_count << " fb_recovered=" << measure_fb_recovered << " fb_lost=" << measure_fb_lost << " fb_no_luma=" << measure_fb_no_luma << " fb_pts=" << measure_fb_pts << " fb_format=" << measure_fb_format << " fb_clone=" << measure_fb_clone << " fb_blendfail=" << measure_fb_blendfail << " normal=" << measure_normal_count << " diff_avg=" << measure_last_diff_avg << " rife=" << measure_rife_frames << " rife_fallback=" << measure_rife_fallback; { QFile measure_file(QCoreApplication::applicationDirPath() + "/framegen-measure.log"); if (measure_file.open(QIODevice::Append | QIODevice::Text)) { QTextStream measure_out(&measure_file); measure_out << "[framegen-measure] frames=" << measure_frames << " pts_interval_avg_ms=" << pts_interval_avg_ms << " pts_interval_min_ms=" << measure_pts_interval_min * 1000.0 << " pts_interval_max_ms=" << measure_pts_interval_max * 1000.0 << " duration_avg_ms=" << measure_duration_sum / static_cast<double>(measure_frames) * 1000.0 << " recovered=" << measure_recovered << " frames_lost=" << measure_frames_lost << " width=" << (frame.frame ? frame.frame->width : 0) << " height=" << (frame.frame ? frame.frame->height : 0) << " format=" << (measure_format_name ? measure_format_name : "unknown") << " hw=" << ((frame.frame && frame.frame->hw_frames_ctx) ? 1 : 0) << " dup=" << measure_dup_frames << "/" << measure_dup_checked << " transfer_avg_ms=" << (measure_transfer_samples > 0 ? measure_transfer_ms_sum / static_cast<double>(measure_transfer_samples) : 0.0) << " blend=" << measure_blend_frames << " held=" << measure_held_count << " fb_recovered=" << measure_fb_recovered << " fb_lost=" << measure_fb_lost << " fb_no_luma=" << measure_fb_no_luma << " fb_pts=" << measure_fb_pts << " fb_format=" << measure_fb_format << " fb_clone=" << measure_fb_clone << " fb_blendfail=" << measure_fb_blendfail << " normal=" << measure_normal_count << " diff_avg=" << measure_last_diff_avg << " rife=" << measure_rife_frames << " rife_fallback=" << measure_rife_fallback << Qt::endl; } } } { auto blend_dispatch = [this](ChiakiFfmpegFrame dispatch_frame, int32_t dispatch_lost) { QmlMainWindow *target_window = window; const qint64 dispatch_delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us()); QMetaObject::invokeMethod(target_window, [target_window, dispatch_frame, dispatch_lost, dispatch_delivery_us]() mutable { target_window->presentFrame(dispatch_frame, dispatch_lost, dispatch_delivery_us); }); }; auto blend_clear_held = []() { if (measure_held_valid) { av_frame_free(&measure_held_frame.frame); av_frame_free(&measure_held_sw_frame); measure_held_valid = false; } }; const bool blend_fallback = frame.recovered || frames_lost > 2 || !measure_current_has_luma || !frame.frame; if (blend_fallback) { if (frame.recovered) measure_fb_recovered++; else if (frames_lost > 2) measure_fb_lost++; else measure_fb_no_luma++; measure_normal_count++; blend_clear_held(); } else if (measure_current_checked && measure_current_dup) { av_frame_free(&frame.frame); return; } else { AVFrame *current_sw = (frame.frame->hw_frames_ctx && measure_sw_frame && measure_sw_frame->data[0]) ? measure_sw_frame : frame.frame; if (measure_held_valid && frame.pts <= measure_held_frame.pts) { measure_fb_pts++; blend_clear_held(); } else if (measure_held_valid && (frame.frame->width != measure_held_frame.frame->width || frame.frame->height != measure_held_frame.frame->height || !measure_held_sw_frame || current_sw->format != measure_held_sw_frame->format || current_sw->width != measure_held_sw_frame->width || current_sw->height != measure_held_sw_frame->height)) { measure_fb_format++; blend_clear_held(); } if (!measure_held_valid) { AVFrame *sw_clone = av_frame_clone(current_sw); if (sw_clone) { measure_held_frame = frame; measure_held_sw_frame = sw_clone; measure_held_valid = true; measure_held_count++; return; } measure_fb_clone++; measure_normal_count++; } else { AVFrame *rife_frame = rifeGenerateIntermediateFrame(measure_held_sw_frame, current_sw, measure_last_diff_avg);
+if (rife_frame) { AVFrame *new_held_sw_rife = av_frame_clone(current_sw); if (new_held_sw_rife) { ChiakiFfmpegFrame rife_held_out = measure_held_frame; rife_held_out.duration = 1.0 / 60.0; blend_dispatch(rife_held_out, frames_lost); ChiakiFfmpegFrame rife_out = {rife_frame, measure_held_frame.pts + 1.0 / 60.0, 1.0 / 60.0, false}; blend_dispatch(rife_out, 0); measure_rife_frames++; av_frame_free(&measure_held_sw_frame); measure_held_frame = frame; measure_held_sw_frame = new_held_sw_rife; measure_held_valid = true; measure_held_count++; return; } av_frame_free(&rife_frame); }
+measure_rife_fallback++;
+AVFrame *blend_frame = av_frame_alloc(); bool blend_ok = false; if (blend_frame) { blend_frame->format = measure_held_sw_frame->format; blend_frame->width = measure_held_sw_frame->width; blend_frame->height = measure_held_sw_frame->height; if (av_frame_get_buffer(blend_frame, 32) >= 0) { av_frame_copy_props(blend_frame, measure_held_sw_frame); blend_frame->format = measure_held_sw_frame->format; blend_frame->width = measure_held_sw_frame->width; blend_frame->height = measure_held_sw_frame->height; const AVPixFmtDescriptor *blend_desc = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(blend_frame->format)); for (int blend_plane = 0; blend_plane < 4; blend_plane++) { if (!blend_frame->data[blend_plane] || !measure_held_sw_frame->data[blend_plane] || !current_sw->data[blend_plane]) continue; int blend_rows = blend_frame->height; if (blend_plane > 0 && blend_desc) blend_rows = (blend_frame->height + (1 << blend_desc->log2_chroma_h) - 1) >> blend_desc->log2_chroma_h; int blend_bytes = blend_frame->linesize[blend_plane]; if (measure_held_sw_frame->linesize[blend_plane] < blend_bytes) blend_bytes = measure_held_sw_frame->linesize[blend_plane]; if (current_sw->linesize[blend_plane] < blend_bytes) blend_bytes = current_sw->linesize[blend_plane]; if (blend_bytes <= 0) continue; for (int blend_y = 0; blend_y < blend_rows; blend_y++) { unsigned char *blend_row = blend_frame->data[blend_plane] + blend_y * blend_frame->linesize[blend_plane]; const unsigned char *held_row = measure_held_sw_frame->data[blend_plane] + blend_y * measure_held_sw_frame->linesize[blend_plane]; const unsigned char *current_row = current_sw->data[blend_plane] + blend_y * current_sw->linesize[blend_plane]; for (int blend_x = 0; blend_x < blend_bytes; blend_x++) blend_row[blend_x] = static_cast<unsigned char>((static_cast<int>(held_row[blend_x]) + static_cast<int>(current_row[blend_x])) / 2); } } blend_ok = true; } } AVFrame *new_held_sw = av_frame_clone(current_sw); if (blend_ok && new_held_sw) { ChiakiFfmpegFrame held_out = measure_held_frame; held_out.duration = 1.0 / 60.0; blend_dispatch(held_out, frames_lost); ChiakiFfmpegFrame blend_out = {blend_frame, measure_held_frame.pts + 1.0 / 60.0, 1.0 / 60.0, false}; blend_dispatch(blend_out, 0); measure_blend_frames++; av_frame_free(&measure_held_sw_frame); measure_held_frame = frame; measure_held_sw_frame = new_held_sw; measure_held_valid = true; measure_held_count++; return; } if (blend_frame) av_frame_free(&blend_frame); if (new_held_sw) av_frame_free(&new_held_sw); measure_fb_blendfail++; measure_normal_count++; blend_clear_held(); } } 				} 			}
 				const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         QmlMainWindow *target_window = window;
         QMetaObject::invokeMethod(target_window, [target_window, frame, frames_lost, delivery_us]() mutable {
