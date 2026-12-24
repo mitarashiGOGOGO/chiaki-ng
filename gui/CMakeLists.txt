@@ -100,6 +100,8 @@ target_link_libraries(chiaki PkgConfig::LIBPLACEBO placebo-libav-impl)
 
 find_package(ncnn REQUIRED)
 target_link_libraries(chiaki chiaki-lib ncnn)
+find_package(FFMPEG REQUIRED COMPONENTS swscale)
+target_link_libraries(chiaki FFMPEG::swscale)
 if(CHIAKI_ENABLE_CLI)
 	add_definitions(-DCHIAKI_ENABLE_CLI)
 	target_link_libraries(chiaki chiaki-cli-lib)
